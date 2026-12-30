@@ -46,6 +46,7 @@ body{background:var(--ground);color:var(--ink);font:16px/1.5 var(--body);word-br
 .privacy{font-size:13px;line-height:1.4;color:var(--soft);display:flex;gap:7px;align-items:flex-start}
 .privacy svg{flex:none;width:15px;height:15px;margin-top:2px}
 #hud .privacy{text-shadow:0 1px 6px #0e0628}
+.camOn{pointer-events:auto;min-height:44px;padding:8px 16px;border:0;border-radius:10px;background:#2a1450;color:var(--ink);font:600 15px/1.2 var(--body);cursor:pointer}
 .icon{pointer-events:auto;width:44px;height:44px;border:0;border-radius:50%;background:#0e0628b0;color:var(--ink);
   display:grid;place-items:center;cursor:pointer;flex:none}
 .icon svg{width:22px;height:22px}
@@ -231,6 +232,7 @@ function beep(f0,f1,len,vol=.12,type='sine'){
 }
 
 /* ───────── 상태 ───────── */
+let denied=false;
 let state='idle';                 // idle, loading, ready, count, play, over
 let mode='touch', gen=0;
 let score=0,left=GAME_SECONDS,combo=0,maxCombo=0,cooked=0,dumped=0;
@@ -289,17 +291,22 @@ async function startHand(){
   wake(); const g=++gen; mode='hand'; hideToast(); show('load'); state='loading'; clearWorld();
   $('loadTitle').textContent='카메라를 허용해 주세요'; $('loadText').textContent='손의 움직임을 읽는 데만 써요.';
   if(!stream){
-    let s;
+    let s,askedAt=0;
     try{
       if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia) throw {name:'Unsupported'};
-      s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:640},height:{ideal:480},frameRate:{ideal:30}}});
+      askedAt=performance.now();
+      try{ s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:640},height:{ideal:480},frameRate:{ideal:30}}}); }
+      catch(e){ if(e.name==='NotAllowedError'||e.name==='SecurityError') throw e; s=await navigator.mediaDevices.getUserMedia({audio:false,video:true}); }
     }catch(e){
       if(g!==gen) return;
-      const n=e&&e.name;
-      return fallback(n==='NotAllowedError'||n==='SecurityError'?'카메라 권한이 거부돼서 터치 모드로 바꿨어요.':
-        n==='NotFoundError'||n==='OverconstrainedError'?'카메라를 찾지 못해서 터치 모드로 바꿨어요.':
+      const n=e&&e.name, quick=performance.now()-askedAt<700;
+      console.warn('camera failed',n,e&&e.message);
+      denied=n==='NotAllowedError'||n==='SecurityError';
+      if(denied) return fallback(quick?'묻는 창 없이 카메라가 바로 막혔어요. 브라우저나 휴대폰 설정에서 카메라를 허용한 뒤 아래 ‘카메라 켜기’를 눌러 주세요. (코드 A)':
+        '카메라 권한이 거부돼서 터치 모드로 바꿨어요. 아래 ‘카메라 켜기’를 누르면 다시 물어봐요. (코드 B)');
+      return fallback(n==='NotFoundError'||n==='OverconstrainedError'?'카메라를 찾지 못해서 터치 모드로 바꿨어요.':
         n==='NotReadableError'?'다른 앱이 카메라를 쓰고 있어서 터치 모드로 바꿨어요.':
-        '여기서는 카메라를 쓸 수 없어서 터치 모드로 바꿨어요. HTTPS 주소로 열면 카메라를 쓸 수 있어요.');
+        '여기서는 카메라를 쓸 수 없어서 터치 모드로 바꿨어요. HTTPS 주소로 열면 카메라를 쓸 수 있어요. (코드 '+(n||'?')+')');
     }
     if(g!==gen){ s.getTracks().forEach(t=>t.stop()); return; }
     stream=s; video.srcObject=s;
@@ -322,7 +329,7 @@ async function startHand(){
     await within(hands.send({image:video}),40000);
   }catch(e){
     console.warn('hand tracking failed',e);
-    if(g===gen) fallback('손 추적을 불러오지 못해서 터치 모드로 바꿨어요.');
+    if(g===gen) fallback('카메라는 켜졌지만 손 추적을 불러오지 못해서 터치 모드로 바꿨어요. (코드 '+(e&&e.message||'?').slice(0,60)+')');
     return;
   }
   if(g!==gen) return;
@@ -334,7 +341,7 @@ function startTouch(keepCamera){
   begin();
 }
 let toastT=0;
-function toast(m){ $('toast').textContent=m; $('toast').hidden=false; clearTimeout(toastT); toastT=setTimeout(hideToast,6000); }
+function toast(m){ $('toast').textContent=m; $('toast').hidden=false; clearTimeout(toastT); toastT=setTimeout(hideToast,12000); }
 function hideToast(){ $('toast').hidden=true; }
 function fallback(msg){
   // 권한이 있는데 추적만 실패했다면 얼굴 영상은 계속 판에 비춘다
@@ -350,7 +357,8 @@ function resetTouch(){ const w=Math.min(W*.6,S*.62),y=H*.66; touch.a={x:W/2-w/2,
 function begin(){
   clearWorld(); resetTouch(); plate.ready=false;
   score=0; left=GAME_SECONDS; combo=maxCombo=cooked=dumped=0; spawnIn=.2; readyT=0;
-  $('hudPrivacy').innerHTML=stream?LOCK+'<span>영상은 이 기기 안에서만 처리돼요</span>':'<span>카메라를 쓰지 않는 터치 모드예요</span>';
+  $('hudPrivacy').innerHTML=stream?LOCK+'<span>영상은 이 기기 안에서만 처리돼요</span>':'<button class="camOn" id="camOn">카메라 켜기</button>';
+  if($('camOn')) $('camOn').onclick=()=>denied?location.reload():startHand();
   $('bestNow').textContent='최고 '+best[mode]; hudDraw(); show(null);
   if(mode==='hand') state='ready'; else { state='count'; countT=3.6; }
 }
